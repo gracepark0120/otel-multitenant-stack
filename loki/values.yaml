@@ -1,0 +1,92 @@
+# Grafana Loki — Multi-Tenant Configuration
+# Helm chart: grafana/loki
+#
+# Tenant isolation: X-Scope-OrgID header from OTel Collector
+# Logs are partitioned per tenant in the object store.
+
+loki:
+  auth_enabled: true
+
+  limits_config:
+    # Default per-tenant limits
+    ingestion_rate_mb: 10
+    ingestion_burst_size_mb: 20
+    max_entries_limit_per_query: 5000
+    retention_period: 14d
+    max_streams_per_user: 10000
+    max_label_names_per_series: 15
+    max_query_parallelism: 16
+
+  storage:
+    type: s3
+    s3:
+      region: ${AWS_REGION}
+      bucketnames: ${LOKI_S3_BUCKET}
+      s3ForcePathStyle: false
+
+  schema_config:
+    configs:
+      - from: "2024-01-01"
+        store: tsdb
+        object_store: s3
+        schema: v13
+        index:
+          prefix: loki_index_
+          period: 24h
+
+  compactor:
+    retention_enabled: true
+    delete_request_store: s3
+
+  # Per-tenant override example
+  overrides:
+    team-a:
+      ingestion_rate_mb: 20
+      retention_period: 30d
+
+write:
+  replicas: 2
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1
+      memory: 1Gi
+  persistence:
+    enabled: true
+    size: 20Gi
+    storageClass: gp3
+
+read:
+  replicas: 2
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1
+      memory: 1Gi
+
+backend:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+  persistence:
+    enabled: true
+    size: 20Gi
+    storageClass: gp3
+
+gateway:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+serviceAccount:
+  create: true
+  annotations:
+    eks.amazonaws.com/role-arn: ${LOKI_IRSA_ROLE_ARN}

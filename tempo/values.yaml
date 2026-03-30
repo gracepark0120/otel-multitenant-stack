@@ -1,0 +1,77 @@
+# Grafana Tempo — Multi-Tenant Configuration
+# Helm chart: grafana/tempo-distributed
+#
+# Tenant isolation: X-Scope-OrgID header from OTel Collector
+# Traces are stored per tenant in S3.
+
+tempo:
+  multitenancyEnabled: true
+
+  storage:
+    trace:
+      backend: s3
+      s3:
+        bucket: ${TEMPO_S3_BUCKET}
+        region: ${AWS_REGION}
+        endpoint: s3.${AWS_REGION}.amazonaws.com
+
+  retention: 72h
+
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+  global_overrides:
+    defaults:
+      ingestion:
+        max_traces_per_user: 200000
+        rate_limit_bytes: 15000000
+        burst_size_bytes: 20000000
+    per_tenant_override_config: /conf/overrides.yaml
+
+distributor:
+  replicas: 2
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+ingester:
+  replicas: 2
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 1
+      memory: 2Gi
+  persistence:
+    enabled: true
+    size: 20Gi
+    storageClass: gp3
+
+querier:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+
+compactor:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+
+serviceAccount:
+  create: true
+  annotations:
+    eks.amazonaws.com/role-arn: ${TEMPO_IRSA_ROLE_ARN}

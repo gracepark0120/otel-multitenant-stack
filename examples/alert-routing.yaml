@@ -1,0 +1,105 @@
+# Tenant-Aware Alert Routing
+#
+# Mimir ruler evaluates alerting rules per tenant.
+# This example shows how to route alerts to different Slack channels
+# based on the tenant (X-Scope-OrgID) that fired them.
+#
+# Architecture:
+#   Mimir Ruler (per-tenant) → Alertmanager → Slack / PagerDuty
+
+# --- Alertmanager Configuration ---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  namespace: observability
+data:
+  alertmanager.yaml: |
+    global:
+      resolve_timeout: 5m
+
+    route:
+      receiver: default-slack
+      group_by: [alertname, namespace, tenant_id]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+
+      routes:
+        # Team A — critical alerts go to PagerDuty, others to Slack
+        - match:
+            tenant_id: team-a
+          receiver: team-a-slack
+          routes:
+            - match:
+                severity: critical
+              receiver: team-a-pagerduty
+
+        # Team B — all alerts to their Slack channel
+        - match:
+            tenant_id: team-b
+          receiver: team-b-slack
+
+    receivers:
+      - name: default-slack
+        slack_configs:
+          - api_url_file: /etc/alertmanager/secrets/slack-webhook-default
+            channel: "#alerts-general"
+            title: '{{ .GroupLabels.alertname }}'
+            text: >-
+              *Tenant:* {{ .GroupLabels.tenant_id }}
+              *Namespace:* {{ .GroupLabels.namespace }}
+              *Summary:* {{ range .Alerts }}{{ .Annotations.summary }}{{ end }}
+
+      - name: team-a-slack
+        slack_configs:
+          - api_url_file: /etc/alertmanager/secrets/slack-webhook-team-a
+            channel: "#team-a-alerts"
+            title: '{{ .GroupLabels.alertname }}'
+            text: >-
+              *Severity:* {{ .CommonLabels.severity }}
+              *Summary:* {{ range .Alerts }}{{ .Annotations.summary }}{{ end }}
+              *Runbook:* {{ range .Alerts }}{{ .Annotations.runbook_url }}{{ end }}
+
+      - name: team-a-pagerduty
+        pagerduty_configs:
+          - service_key_file: /etc/alertmanager/secrets/pagerduty-key-team-a
+            severity: '{{ .CommonLabels.severity }}'
+
+      - name: team-b-slack
+        slack_configs:
+          - api_url_file: /etc/alertmanager/secrets/slack-webhook-team-b
+            channel: "#team-b-alerts"
+            title: '{{ .GroupLabels.alertname }}'
+            text: >-
+              *Severity:* {{ .CommonLabels.severity }}
+              *Summary:* {{ range .Alerts }}{{ .Annotations.summary }}{{ end }}
+
+---
+# --- Example Alert Rule (loaded per-tenant via mimirtool) ---
+#
+# mimirtool rules load alert-rules.yaml --address=http://mimir:9009 --id=team-a
+#
+# apiVersion: 1
+# namespace: alerts
+# groups:
+#   - name: sli-alerts
+#     rules:
+#       - alert: HighErrorRate
+#         expr: service:availability:ratio5m < 0.995
+#         for: 5m
+#         labels:
+#           severity: critical
+#           tenant_id: "{{ $externalLabels.tenant_id }}"
+#         annotations:
+#           summary: "Error rate above 0.5% for {{ $labels.service }}"
+#           runbook_url: "https://wiki.example.com/runbooks/high-error-rate"
+#
+#       - alert: HighP99Latency
+#         expr: service:http_request_duration_seconds:p99_5m > 2.0
+#         for: 10m
+#         labels:
+#           severity: warning
+#           tenant_id: "{{ $externalLabels.tenant_id }}"
+#         annotations:
+#           summary: "P99 latency above 2s for {{ $labels.service }}"

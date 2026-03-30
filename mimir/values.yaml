@@ -1,0 +1,109 @@
+# Grafana Mimir — Multi-Tenant Configuration
+# Helm chart: grafana/mimir-distributed
+#
+# Tenant isolation: X-Scope-OrgID header from OTel Collector
+# Each tenant's data is stored in a separate TSDB per-tenant directory in S3.
+
+mimir:
+  structuredConfig:
+    multitenancy_enabled: true
+
+    limits:
+      # Default per-tenant limits
+      max_global_series_per_user: 1500000
+      max_label_names_per_series: 30
+      max_label_value_length: 2048
+      ingestion_rate: 50000
+      ingestion_burst_size: 100000
+      compactor_blocks_retention_period: 30d
+
+    blocks_storage:
+      backend: s3
+      s3:
+        bucket_name: ${MIMIR_S3_BUCKET}
+        region: ${AWS_REGION}
+        endpoint: s3.${AWS_REGION}.amazonaws.com
+      tsdb:
+        dir: /data/tsdb
+        retention_period: 2h   # local retention before upload
+
+    ruler:
+      enable_api: true
+      alertmanager_url: http://alertmanager.observability.svc:9093
+
+    # Per-tenant override example
+    overrides:
+      # High-traffic tenant gets higher limits
+      team-a:
+        max_global_series_per_user: 3000000
+        ingestion_rate: 100000
+
+distributor:
+  replicas: 2
+  resources:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: 1
+      memory: 1Gi
+
+ingester:
+  replicas: 3
+  persistentVolume:
+    enabled: true
+    size: 50Gi
+    storageClass: gp3
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: 2
+      memory: 4Gi
+  zoneAwareReplication:
+    enabled: true
+    zones:
+      - name: zone-a
+        nodeSelector:
+          topology.kubernetes.io/zone: ${AWS_REGION}a
+      - name: zone-b
+        nodeSelector:
+          topology.kubernetes.io/zone: ${AWS_REGION}b
+      - name: zone-c
+        nodeSelector:
+          topology.kubernetes.io/zone: ${AWS_REGION}c
+
+querier:
+  replicas: 2
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2
+      memory: 2Gi
+
+compactor:
+  replicas: 1
+  persistentVolume:
+    enabled: true
+    size: 50Gi
+    storageClass: gp3
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+
+store_gateway:
+  replicas: 2
+  persistentVolume:
+    enabled: true
+    size: 50Gi
+    storageClass: gp3
+
+# ServiceAccount for IRSA (AWS IAM Roles for Service Accounts)
+serviceAccount:
+  create: true
+  annotations:
+    eks.amazonaws.com/role-arn: ${MIMIR_IRSA_ROLE_ARN}

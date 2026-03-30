@@ -1,0 +1,141 @@
+# OTel Collector Configuration — Multi-Tenant Routing
+#
+# Tenant isolation strategy:
+#   Kubernetes namespace → X-Scope-OrgID header
+#   Each namespace's telemetry is routed to the correct tenant in Mimir/Loki/Tempo.
+
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        # --- Critical workloads: 30s scrape interval ---
+        - job_name: critical-pods
+          scrape_interval: 30s
+          scrape_timeout: 10s
+          kubernetes_sd_configs:
+            - role: pod
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_namespace]
+              regex: (team-a|team-b-critical)
+              action: keep
+            - source_labels: [__meta_kubernetes_namespace]
+              target_label: tenant_id
+            - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+              regex: "true"
+              action: keep
+            - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port]
+              target_label: __address__
+              regex: (.+)
+              replacement: $1
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: (container_cpu_.*|container_memory_.*|container_network_.*|container_oom_.*|http_request_.*|up)
+              action: keep
+
+        # --- Non-critical workloads: 120s scrape interval ---
+        - job_name: standard-pods
+          scrape_interval: 120s
+          scrape_timeout: 30s
+          kubernetes_sd_configs:
+            - role: pod
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_namespace]
+              regex: (team-a|team-b-critical)
+              action: drop
+            - source_labels: [__meta_kubernetes_namespace]
+              regex: (kube-system|observability)
+              action: drop
+            - source_labels: [__meta_kubernetes_namespace]
+              target_label: tenant_id
+            - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+              regex: "true"
+              action: keep
+
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 5s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  batch:
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+    timeout: 5s
+
+  # Extract tenant ID from resource attributes
+  attributes/tenant:
+    actions:
+      - key: X-Scope-OrgID
+        from_attribute: k8s.namespace.name
+        action: upsert
+
+  # Add K8s metadata
+  k8sattributes:
+    auth_type: serviceAccount
+    extract:
+      metadata:
+        - k8s.namespace.name
+        - k8s.pod.name
+        - k8s.node.name
+        - k8s.deployment.name
+
+  # Drop high-cardinality labels to reduce storage
+  filter/drop_debug:
+    metrics:
+      exclude:
+        match_type: regexp
+        metric_names:
+          - go_.*
+          - process_.*
+          - promhttp_.*
+
+exporters:
+  prometheusremotewrite/mimir:
+    endpoint: http://mimir-distributor.observability.svc:8080/api/v1/push
+    headers:
+      X-Scope-OrgID: ${tenant_id}
+    resource_to_telemetry_conversion:
+      enabled: true
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+
+  otlphttp/loki:
+    endpoint: http://loki-gateway.observability.svc:3100/otlp
+    headers:
+      X-Scope-OrgID: ${tenant_id}
+
+  otlp/tempo:
+    endpoint: tempo-distributor.observability.svc:4317
+    headers:
+      X-Scope-OrgID: ${tenant_id}
+    tls:
+      insecure: true
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      processors: [memory_limiter, k8sattributes, filter/drop_debug, attributes/tenant, batch]
+      exporters: [prometheusremotewrite/mimir]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, k8sattributes, attributes/tenant, batch]
+      exporters: [otlphttp/loki]
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, k8sattributes, attributes/tenant, batch]
+      exporters: [otlp/tempo]

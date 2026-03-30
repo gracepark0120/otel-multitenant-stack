@@ -1,0 +1,121 @@
+# Grafana Datasource Provisioning — Per-Tenant
+#
+# Each tenant gets its own set of datasources scoped by X-Scope-OrgID.
+# Grafana sends the header on every query, so tenants only see their own data.
+#
+# Deploy as a ConfigMap mounted to Grafana's provisioning directory:
+#   /etc/grafana/provisioning/datasources/
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasources
+  namespace: observability
+  labels:
+    grafana_datasource: "1"
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      # --- Shared datasources (anonymous tenant) ---
+      - name: Mimir - Shared
+        type: prometheus
+        access: proxy
+        url: http://mimir-query-frontend.observability.svc:8080/prometheus
+        isDefault: true
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          timeInterval: 30s
+        secureJsonData:
+          httpHeaderValue1: anonymous
+
+      - name: Loki - Shared
+        type: loki
+        access: proxy
+        url: http://loki-gateway.observability.svc:3100
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          maxLines: 1000
+        secureJsonData:
+          httpHeaderValue1: anonymous
+
+      - name: Tempo - Shared
+        type: tempo
+        access: proxy
+        url: http://tempo-query-frontend.observability.svc:3100
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          tracesToMetrics:
+            datasourceUid: mimir-shared
+          tracesToLogs:
+            datasourceUid: loki-shared
+        secureJsonData:
+          httpHeaderValue1: anonymous
+
+      # --- Team-A datasources ---
+      - name: Mimir - Team A
+        type: prometheus
+        access: proxy
+        url: http://mimir-query-frontend.observability.svc:8080/prometheus
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          timeInterval: 30s
+        secureJsonData:
+          httpHeaderValue1: team-a
+
+      - name: Loki - Team A
+        type: loki
+        access: proxy
+        url: http://loki-gateway.observability.svc:3100
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          maxLines: 1000
+        secureJsonData:
+          httpHeaderValue1: team-a
+
+      - name: Tempo - Team A
+        type: tempo
+        access: proxy
+        url: http://tempo-query-frontend.observability.svc:3100
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          tracesToMetrics:
+            datasourceUid: mimir-team-a
+          tracesToLogs:
+            datasourceUid: loki-team-a
+        secureJsonData:
+          httpHeaderValue1: team-a
+
+      # --- Team-B datasources ---
+      - name: Mimir - Team B
+        type: prometheus
+        access: proxy
+        url: http://mimir-query-frontend.observability.svc:8080/prometheus
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          timeInterval: 30s
+        secureJsonData:
+          httpHeaderValue1: team-b
+
+      - name: Loki - Team B
+        type: loki
+        access: proxy
+        url: http://loki-gateway.observability.svc:3100
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          maxLines: 1000
+        secureJsonData:
+          httpHeaderValue1: team-b
+
+      - name: Tempo - Team B
+        type: tempo
+        access: proxy
+        url: http://tempo-query-frontend.observability.svc:3100
+        jsonData:
+          httpHeaderName1: X-Scope-OrgID
+          tracesToMetrics:
+            datasourceUid: mimir-team-b
+          tracesToLogs:
+            datasourceUid: loki-team-b
+        secureJsonData:
+          httpHeaderValue1: team-b

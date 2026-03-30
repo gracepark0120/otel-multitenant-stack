@@ -1,0 +1,79 @@
+# Mimir Recording Rules — Per-Tenant
+#
+# Recording rules reduce query-time computation by pre-aggregating
+# frequently used expressions. These are evaluated by the Mimir ruler
+# per tenant (X-Scope-OrgID scoped).
+#
+# Upload with: mimirtool rules load recording-rules.yaml --address=http://mimir:9009 --id=<tenant-id>
+
+namespace: observability
+groups:
+  - name: container_resource_usage
+    interval: 1m
+    rules:
+      # CPU usage ratio per pod (1m average)
+      - record: pod:container_cpu_usage_seconds:rate1m
+        expr: |
+          sum by (namespace, pod) (
+            rate(container_cpu_usage_seconds_total{container!=""}[1m])
+          )
+
+      # Memory usage ratio per pod
+      - record: pod:container_memory_usage_bytes:sum
+        expr: |
+          sum by (namespace, pod) (
+            container_memory_working_set_bytes{container!=""}
+          )
+
+      # CPU request utilization (%)
+      - record: pod:cpu_request_utilization:ratio
+        expr: |
+          pod:container_cpu_usage_seconds:rate1m
+          /
+          sum by (namespace, pod) (
+            kube_pod_container_resource_requests{resource="cpu"}
+          )
+
+      # Memory request utilization (%)
+      - record: pod:memory_request_utilization:ratio
+        expr: |
+          pod:container_memory_usage_bytes:sum
+          /
+          sum by (namespace, pod) (
+            kube_pod_container_resource_requests{resource="memory"}
+          )
+
+  - name: http_sli
+    interval: 30s
+    rules:
+      # Request rate per service (5m window)
+      - record: service:http_request_total:rate5m
+        expr: |
+          sum by (namespace, service) (
+            rate(http_request_duration_seconds_count[5m])
+          )
+
+      # Error rate per service
+      - record: service:http_request_errors:rate5m
+        expr: |
+          sum by (namespace, service) (
+            rate(http_request_duration_seconds_count{status_code=~"5.."}[5m])
+          )
+
+      # Availability SLI (1 - error_rate)
+      - record: service:availability:ratio5m
+        expr: |
+          1 - (
+            service:http_request_errors:rate5m
+            /
+            service:http_request_total:rate5m
+          )
+
+      # P99 latency per service
+      - record: service:http_request_duration_seconds:p99_5m
+        expr: |
+          histogram_quantile(0.99,
+            sum by (namespace, service, le) (
+              rate(http_request_duration_seconds_bucket[5m])
+            )
+          )
